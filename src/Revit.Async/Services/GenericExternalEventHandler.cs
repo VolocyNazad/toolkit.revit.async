@@ -48,9 +48,9 @@ namespace Revit.Async.ExternalEvents
         public Task<TResult> Prepare(TParameter parameter)
         {
             Parameter = parameter;
-            var tcs = new TaskCompletionSource<TResult>();
-            ResultHandler = new DefaultResultHandler<TResult>(tcs);
-            return tcs.Task;
+            var completionSource = new ResultTaskCompletionSource<TResult>();
+            ResultHandler = completionSource;
+            return completionSource.Task;
         }
 
 

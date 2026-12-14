@@ -21,7 +21,11 @@ namespace Revit.Async.ExternalEvents
             TParameter                           parameter,
             IExternalEventResultHandler<TResult> resultHandler)
         {
-            resultHandler.Wait(() => Handle(app, parameter));
+            Guard.ThrowIfNull(resultHandler, nameof(resultHandler));
+
+            resultHandler.Wait(
+                (handler: this, app, parameter),
+                static state => state.handler.Handle(state.app, state.parameter));
         }
 
         /// <summary>
