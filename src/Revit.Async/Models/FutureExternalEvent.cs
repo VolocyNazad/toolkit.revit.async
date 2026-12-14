@@ -11,22 +11,28 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
     private static readonly SemaphoreSlim CreationLock = new(1, 1);
     private static FutureExternalEvent? _externalEventCreator;
 
-    private readonly SemaphoreSlim _executionLock = new(1, 1);
-    private readonly Func<Task<ExternalEvent>> _externalEventFactory;
+    private readonly SemaphoreSlim? _executionLock;
     private ExternalEvent? _externalEvent;
+    private Task<ExternalEvent>? _externalEventTask;
     private bool _disposed;
 
     private FutureExternalEvent(IExternalEventHandler handler, ExternalEvent externalEvent)
     {
         Handler = handler;
         _externalEvent = externalEvent;
-        _externalEventFactory = () => Task.FromResult(externalEvent);
+        _externalEventTask = Task.FromResult(externalEvent);
+        _executionLock = new SemaphoreSlim(1, 1);
+    }
+
+    private FutureExternalEvent(IExternalEventHandler handler, bool serializeExecution)
+    {
+        Handler = handler ?? throw new ArgumentNullException(nameof(handler));
+        _executionLock = serializeExecution ? new SemaphoreSlim(1, 1) : null;
     }
 
     public FutureExternalEvent(IExternalEventHandler handler)
+        : this(handler, serializeExecution: true)
     {
-        Handler = handler ?? throw new ArgumentNullException(nameof(handler));
-        _externalEventFactory = CreateAndCacheExternalEventAsync;
     }
 
     public IExternalEventHandler Handler { get; }
@@ -42,6 +48,11 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
         }
     }
 
+    internal static FutureExternalEvent CreateTransient(IExternalEventHandler handler)
+    {
+        return new FutureExternalEvent(handler, serializeExecution: false);
+    }
+
     public object Clone()
     {
         ThrowIfDisposed();
@@ -50,7 +61,8 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
             : Handler;
 
         return new FutureExternalEvent(handler ??
-            throw new InvalidOperationException($"Handler '{Handler.GetType().FullName}' returned an invalid clone."));
+            throw new InvalidOperationException($"Handler '{Handler.GetType().FullName}' returned an invalid clone."),
+            serializeExecution: false);
     }
 
     public void Dispose()
@@ -62,7 +74,7 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
 
         _disposed = true;
         _externalEvent?.Dispose();
-        _executionLock.Dispose();
+        _executionLock?.Dispose();
     }
 
     internal static void Initialize(UIControlledApplication application)
@@ -97,7 +109,12 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
     internal async Task<TResult> RunAsync<TParameter, TResult>(TParameter parameter)
     {
         ThrowIfDisposed();
-        await _executionLock.WaitAsync().ConfigureAwait(false);
+        var executionLock = _executionLock;
+        if (executionLock is not null)
+        {
+            await executionLock.WaitAsync().ConfigureAwait(false);
+        }
+
         try
         {
             ThrowIfDisposed();
@@ -114,7 +131,7 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
         }
         finally
         {
-            _executionLock.Release();
+            executionLock?.Release();
         }
     }
 
@@ -126,9 +143,10 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
         }
     }
 
-    private static async Task<ExternalEvent> CreateExternalEventAsync(IExternalEventHandler handler)
+    private async Task<ExternalEvent> CreateAndCacheExternalEventAsync()
     {
         await CreationLock.WaitAsync().ConfigureAwait(false);
+        var succeeded = false;
         try
         {
             FutureExternalEvent creator;
@@ -137,24 +155,25 @@ internal sealed class FutureExternalEvent : ICloneable, IDisposable
                 creator = _externalEventCreator ?? throw new RevitTaskNotInitializedException();
             }
 
-            return await creator.RunAsync<IExternalEventHandler, ExternalEvent>(handler).ConfigureAwait(false);
+            var created = await creator.RunAsync<IExternalEventHandler, ExternalEvent>(Handler).ConfigureAwait(false);
+            _externalEvent = created;
+            succeeded = true;
+            return created;
         }
         finally
         {
+            if (!succeeded)
+            {
+                _externalEventTask = null;
+            }
+
             CreationLock.Release();
         }
     }
 
-    private async Task<ExternalEvent> CreateAndCacheExternalEventAsync()
-    {
-        var created = await CreateExternalEventAsync(Handler).ConfigureAwait(false);
-        _externalEvent = created;
-        return created;
-    }
-
     private Task<ExternalEvent> GetExternalEventAsync()
     {
-        return _externalEvent is not null ? Task.FromResult(_externalEvent) : _externalEventFactory();
+        return _externalEventTask ??= CreateAndCacheExternalEventAsync();
     }
 
     private void ThrowIfDisposed()
