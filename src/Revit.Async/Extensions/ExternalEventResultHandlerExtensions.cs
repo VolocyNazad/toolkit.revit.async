@@ -1,4 +1,3 @@
-
 using Revit.Async.Interfaces;
 
 
@@ -27,22 +26,27 @@ namespace Revit.Async.Extensions
             Guard.ThrowIfNull(source, nameof(source));
             Guard.ThrowIfNull(onComplete, nameof(onComplete));
 
-            source.ContinueWith(task =>
-            {
-                if (task.IsFaulted)
+            source.ContinueWith(
+                static (task, state) =>
                 {
-                    // A faulted task always carries the aggregate exception, so no placeholder is needed.
-                    resultHandler.ThrowException(task.Exception!);
-                }
-                else if (task.IsCanceled)
-                {
-                    resultHandler.Cancel();
-                }
-                else
-                {
-                    onComplete(task.Result, resultHandler);
-                }
-            }, TaskScheduler.Current);
+                    var awaitState = (AwaitWithResultHandlerState<TSource, TResult>)state!;
+                    var resultHandler = awaitState.ResultHandler;
+                    if (task.IsFaulted)
+                    {
+                        // A faulted task always carries the aggregate exception, so no placeholder is needed.
+                        resultHandler.ThrowException(task.Exception!);
+                    }
+                    else if (task.IsCanceled)
+                    {
+                        resultHandler.Cancel();
+                    }
+                    else
+                    {
+                        awaitState.OnComplete(task.Result, resultHandler);
+                    }
+                },
+                new AwaitWithResultHandlerState<TSource, TResult>(resultHandler, onComplete),
+                TaskScheduler.Current);
             return resultHandler;
         }
 
@@ -64,22 +68,27 @@ namespace Revit.Async.Extensions
             Guard.ThrowIfNull(source, nameof(source));
             Guard.ThrowIfNull(onComplete, nameof(onComplete));
 
-            source.ContinueWith(task =>
-            {
-                if (task.IsFaulted)
+            source.ContinueWith(
+                static (task, state) =>
                 {
-                    // A faulted task always carries the aggregate exception, so no placeholder is needed.
-                    resultHandler.ThrowException(task.Exception!);
-                }
-                else if (task.IsCanceled)
-                {
-                    resultHandler.Cancel();
-                }
-                else
-                {
-                    onComplete(task.Result);
-                }
-            }, TaskScheduler.Current);
+                    var awaitState = (AwaitState<TSource, TResult>)state!;
+                    var resultHandler = awaitState.ResultHandler;
+                    if (task.IsFaulted)
+                    {
+                        // A faulted task always carries the aggregate exception, so no placeholder is needed.
+                        resultHandler.ThrowException(task.Exception!);
+                    }
+                    else if (task.IsCanceled)
+                    {
+                        resultHandler.Cancel();
+                    }
+                    else
+                    {
+                        awaitState.OnComplete(task.Result);
+                    }
+                },
+                new AwaitState<TSource, TResult>(resultHandler, onComplete),
+                TaskScheduler.Current);
             return resultHandler;
         }
 
@@ -89,28 +98,27 @@ namespace Revit.Async.Extensions
         /// <typeparam name="TResult">The type of the result</typeparam>
         /// <param name="resultHandler"></param>
         /// <param name="task">The task to wait</param>
-        public static async Task Await<TResult>(
+        public static Task Await<TResult>(
             this IExternalEventResultHandler<TResult> resultHandler,
             Task<TResult>                             task)
         {
-            Guard.ThrowIfNull(resultHandler, nameof(resultHandler));
-            // Guard returns the argument, and the argument is itself a Task, so the call must be
-            // discarded explicitly to keep it out of the awaitable-expression warning.
-            _ = Guard.ThrowIfNull(task, nameof(task));
+            if (resultHandler is null)
+            {
+                return Task.FromException(new ArgumentNullException(nameof(resultHandler)));
+            }
 
-            try
+            if (task is null)
             {
-                var result = await task.ConfigureAwait(false);
-                resultHandler.SetResult(result);
+                return Task.FromException(new ArgumentNullException(nameof(task)));
             }
-            catch (OperationCanceledException)
+
+            if (task.IsCompleted)
             {
-                resultHandler.Cancel();
+                Complete(resultHandler, task);
+                return Task.CompletedTask;
             }
-            catch (Exception e)
-            {
-                resultHandler.ThrowException(e);
-            }
+
+            return AwaitSlow(resultHandler, task);
         }
 
         /// <summary>
@@ -133,6 +141,175 @@ namespace Revit.Async.Extensions
             {
                 resultHandler.ThrowException(e);
             }
+        }
+
+        /// <summary>
+        ///     Waits for a sync delegate that takes call-site state without allocating a closure.
+        /// </summary>
+        internal static void Wait<TResult, TState>(
+            this IExternalEventResultHandler<TResult> resultHandler,
+            TState                                    state,
+            Func<TState, TResult>                     function)
+        {
+            Guard.ThrowIfNull(resultHandler, nameof(resultHandler));
+            Guard.ThrowIfNull(function, nameof(function));
+
+            try
+            {
+                var result = function(state);
+                resultHandler.SetResult(result);
+            }
+            catch (Exception e)
+            {
+                resultHandler.ThrowException(e);
+            }
+        }
+
+        /// <summary>
+        ///     Completes a boolean result handler from a non-generic task, used by the internal async action handlers.
+        /// </summary>
+        internal static Task AwaitAction(this IExternalEventResultHandler<bool> resultHandler, Task task)
+        {
+            if (task.IsCompleted)
+            {
+                CompleteAction(resultHandler, task);
+                return Task.CompletedTask;
+            }
+
+            return AwaitActionSlow(resultHandler, task);
+        }
+
+        /// <summary>
+        ///     Invokes an asynchronous delegate with call-site state and forwards its completion to the result handler.
+        /// </summary>
+        internal static Task AwaitAction<TState>(
+            this IExternalEventResultHandler<bool> resultHandler,
+            TState                                    state,
+            Func<TState, Task>                        function)
+        {
+            Guard.ThrowIfNull(resultHandler, nameof(resultHandler));
+            Guard.ThrowIfNull(function, nameof(function));
+
+            Task task;
+            try
+            {
+                task = function(state);
+            }
+            catch (Exception e)
+            {
+                resultHandler.ThrowException(e);
+                return Task.CompletedTask;
+            }
+
+            if (task is null)
+            {
+                resultHandler.ThrowException(
+                    new InvalidOperationException("The asynchronous handler returned a null task."));
+                return Task.CompletedTask;
+            }
+
+            return resultHandler.AwaitAction(task);
+        }
+
+        private static void Complete<TResult>(
+            IExternalEventResultHandler<TResult> resultHandler,
+            Task<TResult>                             task)
+        {
+            try
+            {
+                resultHandler.SetResult(task.GetAwaiter().GetResult());
+            }
+            catch (OperationCanceledException)
+            {
+                resultHandler.Cancel();
+            }
+            catch (Exception e)
+            {
+                resultHandler.ThrowException(e);
+            }
+        }
+
+        private static async Task AwaitSlow<TResult>(
+            IExternalEventResultHandler<TResult> resultHandler,
+            Task<TResult>                             task)
+        {
+            try
+            {
+                var result = await task.ConfigureAwait(false);
+                resultHandler.SetResult(result);
+            }
+            catch (OperationCanceledException)
+            {
+                resultHandler.Cancel();
+            }
+            catch (Exception e)
+            {
+                resultHandler.ThrowException(e);
+            }
+        }
+
+        private static void CompleteAction(IExternalEventResultHandler<bool> resultHandler, Task task)
+        {
+            try
+            {
+                task.GetAwaiter().GetResult();
+                resultHandler.SetResult(true);
+            }
+            catch (OperationCanceledException)
+            {
+                resultHandler.Cancel();
+            }
+            catch (Exception e)
+            {
+                resultHandler.ThrowException(e);
+            }
+        }
+
+        private static async Task AwaitActionSlow(IExternalEventResultHandler<bool> resultHandler, Task task)
+        {
+            try
+            {
+                await task.ConfigureAwait(false);
+                resultHandler.SetResult(true);
+            }
+            catch (OperationCanceledException)
+            {
+                resultHandler.Cancel();
+            }
+            catch (Exception e)
+            {
+                resultHandler.ThrowException(e);
+            }
+        }
+
+        private sealed class AwaitState<TSource, TResult>
+        {
+            public AwaitState(
+                IExternalEventResultHandler<TResult> resultHandler,
+                Action<TSource>                      onComplete)
+            {
+                ResultHandler = resultHandler;
+                OnComplete = onComplete;
+            }
+
+            public IExternalEventResultHandler<TResult> ResultHandler { get; }
+
+            public Action<TSource> OnComplete { get; }
+        }
+
+        private sealed class AwaitWithResultHandlerState<TSource, TResult>
+        {
+            public AwaitWithResultHandlerState(
+                IExternalEventResultHandler<TResult>             resultHandler,
+                Action<TSource, IExternalEventResultHandler<TResult>> onComplete)
+            {
+                ResultHandler = resultHandler;
+                OnComplete = onComplete;
+            }
+
+            public IExternalEventResultHandler<TResult> ResultHandler { get; }
+
+            public Action<TSource, IExternalEventResultHandler<TResult>> OnComplete { get; }
         }
     }
 }

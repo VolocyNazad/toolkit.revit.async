@@ -198,7 +198,9 @@ namespace Revit.Async
         /// <returns></returns>
         public static Task<TResult> RunAsync<TResult>(Func<TResult> function)
         {
-            return RunAsync(app => function());
+            var handler = new SyncFunctionExternalEventHandler<TResult>();
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
+            return RunAndDisposeAsync<Func<TResult>, TResult>(futureExternalEvent, function);
         }
 
         /// <summary>
@@ -211,7 +213,7 @@ namespace Revit.Async
         {
             Guard.ThrowIfNull(function, nameof(function));
             var handler             = new SyncDelegateExternalEventHandler<TResult>();
-            var futureExternalEvent = new FutureExternalEvent(handler);
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
             return RunAndDisposeAsync<Func<UIApplication, TResult>, TResult>(futureExternalEvent, function);
         }
 
@@ -226,7 +228,9 @@ namespace Revit.Async
         /// <returns>The result</returns>
         public static Task<TResult> RunAsync<TResult>(Func<Task<TResult>> function)
         {
-            return RunAsync(_ => function());
+            var handler = new AsyncFunctionExternalEventHandler<TResult>();
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
+            return RunAndDisposeAsync<Func<Task<TResult>>, TResult>(futureExternalEvent, function);
         }
 
         /// <summary>
@@ -242,7 +246,7 @@ namespace Revit.Async
         {
             Guard.ThrowIfNull(function, nameof(function));
             var handler             = new AsyncDelegateExternalEventHandler<TResult>();
-            var futureExternalEvent = new FutureExternalEvent(handler);
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
             return RunAndDisposeAsync<Func<UIApplication, Task<TResult>>, TResult>(futureExternalEvent, function);
         }
 
@@ -253,7 +257,9 @@ namespace Revit.Async
         /// <returns>The task indicating whether the execution has completed</returns>
         public static Task RunAsync(Action action)
         {
-            return RunAsync(_ => action());
+            var handler = new SyncActionExternalEventHandler();
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
+            return RunAndDisposeAsync<Action, bool>(futureExternalEvent, action);
         }
 
         /// <summary>
@@ -263,11 +269,9 @@ namespace Revit.Async
         /// <returns>The task indicating whether the execution has completed</returns>
         public static Task RunAsync(Action<UIApplication> action)
         {
-            return RunAsync(app =>
-            {
-                action(app);
-                return true;
-            });
+            var handler = new SyncApplicationActionExternalEventHandler();
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
+            return RunAndDisposeAsync<Action<UIApplication>, bool>(futureExternalEvent, action);
         }
 
         /// <summary>
@@ -277,7 +281,9 @@ namespace Revit.Async
         /// <returns>The task indicating whether the execution has completed</returns>
         public static Task RunAsync(Func<Task> function)
         {
-            return RunAsync(_ => function());
+            var handler = new AsyncTaskFunctionExternalEventHandler();
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
+            return RunAndDisposeAsync<Func<Task>, bool>(futureExternalEvent, function);
         }
 
         /// <summary>
@@ -291,11 +297,9 @@ namespace Revit.Async
         public static Task RunAsync(Func<UIApplication, Task> function)
         {
             Guard.ThrowIfNull(function, nameof(function));
-            return RunAsync(async app =>
-            {
-                await function(app).ConfigureAwait(false);
-                return true;
-            });
+            var handler = new AsyncApplicationTaskFunctionExternalEventHandler();
+            var futureExternalEvent = FutureExternalEvent.CreateTransient(handler);
+            return RunAndDisposeAsync<Func<UIApplication, Task>, bool>(futureExternalEvent, function);
         }
 
         private static async Task<TResult> RunAndDisposeAsync<TParameter, TResult>(
