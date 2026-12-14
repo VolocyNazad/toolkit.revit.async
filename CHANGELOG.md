@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-14
+
 ### Changed
 
 - Reduce managed allocations and per-call overhead in `RevitTask.RunAsync` overloads, external-event handler execution, and result-handler continuation extensions.
